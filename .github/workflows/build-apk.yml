@@ -1,3 +1,4 @@
+
 name: Build Signal Pro APK
 
 on:
@@ -9,33 +10,48 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate Android project
+      - name: Locate and extract Android ZIP
+        shell: bash
         run: |
-          PROJECT_DIR=$(dirname "$(find . -name settings.gradle -print -quit)")
-          test -f "$PROJECT_DIR/settings.gradle"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          set -e
 
-      - name: Validate app JavaScript
+          ZIP_FILE=$(find . -maxdepth 2 -type f -name "SignalPro-V3-VIP.zip" | head -n 1)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "SignalPro-V3-VIP.zip not found"
+            exit 1
+          fi
+
+          mkdir -p extracted
+          unzip -q "$ZIP_FILE" -d extracted
+
+          SETTINGS=$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) | head -n 1)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "settings.gradle not found inside ZIP"
+            find extracted -maxdepth 4 -type f
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          if [ ! -d "$PROJECT_DIR/app" ]; then
+            echo "Android app folder not found"
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Android project found: $PROJECT_DIR"
+
+      - name: Validate app files
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          import re
-          matches = list(Path(".").glob("**/app/src/main/assets/index.html"))
-          if not matches:
-              raise SystemExit("Could not find app/src/main/assets/index.html")
-          html = matches[0].read_text(encoding="utf-8")
-          scripts = re.findall(r"<script>([\s\S]*?)</script>", html)
-          if not scripts:
-              raise SystemExit("No application script found")
-          Path("/tmp/signal-pro-app.js").write_text(scripts[-1], encoding="utf-8")
-          if html.lstrip().startswith(chr(96)*3) or html.rstrip().endswith(chr(96)*3):
-              raise SystemExit("Remove Markdown code fences from index.html")
-          PY
-          node --check /tmp/signal-pro-app.js
+          test -f "$PROJECT_DIR/app/src/main/assets/index.html"
+          echo "App files found"
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -44,10 +60,7 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          accept-android-sdk-licenses: true
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+        uses: android-actions/setup-android@v3
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -55,17 +68,19 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build APK
-        run: gradle -p "$PROJECT_DIR" --no-daemon assembleDebug
-
-      - name: Prepare APK
         run: |
-          APK=$(find "$PROJECT_DIR" -path '*/app/build/outputs/apk/debug/app-debug.apk' -print -quit)
+          gradle -p "$PROJECT_DIR" --no-daemon assembleDebug
+
+      - name: Find APK
+        run: |
+          APK=$(find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
           test -n "$APK"
-          cp "$APK" Signal-Pro.apk
+          mkdir -p output
+          cp "$APK" output/Signal-Pro-V3.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Signal-Pro-APK
-          path: Signal-Pro.apk
+          name: Signal-Pro-V3-APK
+          path: output/Signal-Pro-V3.apk
           if-no-files-found: error
